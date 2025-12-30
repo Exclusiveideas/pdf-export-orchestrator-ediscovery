@@ -2,6 +2,7 @@
 const AWS = require('aws-sdk');
 const { createClient } = require('@supabase/supabase-js');
 const { v4: uuidv4 } = require('uuid');
+const { verifyRequestSignature } = require('./verify-signature');
 
 // Initialize AWS services
 const lambda = new AWS.Lambda();
@@ -34,26 +35,25 @@ const EXPORT_TYPES = {
 exports.handler = async (event) => {
   console.log('Received event:', JSON.stringify(event));
 
-  // Parse the request body
-  let requestData;
-  try {
-    // Handle both direct invocation and API Gateway events
-    requestData = event.body ? JSON.parse(event.body) : event;
-  } catch (error) {
+  // Verify request signature
+  const { valid, error: signatureError, payload } = verifyRequestSignature(event);
+  if (!valid) {
+    console.error('Signature verification failed:', signatureError);
     return {
-      statusCode: 400,
+      statusCode: 403,
       headers: {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*'
       },
       body: JSON.stringify({
         success: false,
-        error: 'Invalid request format'
+        error: 'Unauthorized: ' + signatureError
       })
     };
   }
 
-  const { caseId, userId, exportType } = requestData;
+  // Use verified payload
+  const { caseId, userId, exportType } = payload;
 
   // Validate required fields
   if (!caseId || !userId || !exportType) {
@@ -184,29 +184,8 @@ exports.handler = async (event) => {
       }
     }).promise();
 
-    // Step 6: Create initial in-app notification
-    console.log('Creating in-app notification...');
-    const { error: notificationError } = await supabase
-      .from('notifications')
-      .insert({
-        userId: userId,
-        type: 'EXPORT_INITIATED',
-        title: `${exportConfig.displayName} Export Started`,
-        message: `Your document export for case ${caseData.caseNumber} is being processed.`,
-        data: {
-          jobId,
-          caseId,
-          exportType,
-          status: 'processing'
-        },
-        read: false,
-        createdAt: new Date().toISOString()
-      });
-
-    if (notificationError) {
-      console.warn('Failed to create notification:', notificationError);
-      // Don't fail the whole process for notification failure
-    }
+    // Note: Export started notification is already created by the Next.js backend
+    // We only create completion/failure notifications here to avoid duplicates
 
     // Return success response
     return {
